@@ -1,34 +1,85 @@
-version: '3.8'
-
 services:
-  web:
-    build: .
-    command: python manage.py runserver 0.0.0.0:8000
-    volumes:
-      - .:/app
-      - static_volume:/app/staticfiles
+  # Nodo 1: Capa de Presentación (Nginx - Proxy Inverso y Estáticos)
+  presentacion:
+    build:
+      context: .
+      dockerfile: docker/nginx/Dockerfile
+    container_name: eventos_presentacion
     ports:
-      - "8000:8000"
-    environment:
-      - DEBUG=1
-      - SECRET_KEY=django-insecure-change-in-production
+      - "8000:80"
+    volumes:
+      - static_volume:/app/staticfiles:ro
     depends_on:
-      - db
+      aplicacion:
+        condition: service_healthy
+    networks:
+      - red_presentacion
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
-  db:
+  # Nodo 2: Capa de Aplicación / Negocio (Django + Gunicorn)
+  aplicacion:
+    build: .
+    container_name: eventos_aplicacion
+    volumes:
+      - static_volume:/app/staticfiles
+    expose:
+      - "8000"
+    environment:
+      - DEBUG=0
+      - SECRET_KEY=django-insecure-change-in-production
+      - ALLOWED_HOSTS=localhost,127.0.0.1,aplicacion,presentacion
+      - CSRF_TRUSTED_ORIGINS=http://localhost:8000,http://127.0.0.1:8000
+      - DB_ENGINE=django.db.backends.postgresql
+      - DB_NAME=eventos_db
+      - DB_USER=eventos_user
+      - DB_PASSWORD=eventos_pass
+      - DB_HOST=datos
+      - DB_PORT=5432
+    depends_on:
+      datos:
+        condition: service_healthy
+    networks:
+      - red_presentacion
+      - red_datos
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+
+  # Nodo 3: Capa de Datos (PostgreSQL 15 en red interna aislada)
+  datos:
     image: postgres:15-alpine
+    container_name: eventos_datos
     volumes:
       - postgres_data:/var/lib/postgresql/data
     environment:
       - POSTGRES_DB=eventos_db
       - POSTGRES_USER=eventos_user
       - POSTGRES_PASSWORD=eventos_pass
-    ports:
-      - "5432:5432"
+    networks:
+      - red_datos
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eventos_user -d eventos_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
+
+networks:
+  red_presentacion:
+    driver: bridge
+  red_datos:
+    driver: bridge
+    internal: true
 
 volumes:
   postgres_data:
   static_volume:
-
